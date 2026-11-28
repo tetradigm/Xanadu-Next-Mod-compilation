@@ -1,0 +1,1204 @@
+; ============================================================================
+; Xanadu Next - Mod Compilation (TxtModLoader)
+; ============================================================================
+; Unlocks all 12 Guardian Spirits on New Game and Loaded Saves (with F5 live
+; cycling), enables native-style Borderless Windowed mode, and lets you toggle
+; all 21 Passive Skill effects independently via the F10 In-Game Mod Menu.
+
+[Mod]
+name = "Xanadu Next - Mod Compilation"
+enabled = true
+exe = "XANADU.exe"
+image_base = 0x00400000
+
+[Vars]
+$UnlockAllGuardians = 1
+$InitialSpiritExp = 1
+$EnableCycleHotkey = 1
+$EnableLogging = 1
+$BorderlessWindow = 1
+$ForceWindowedMode = 1
+$MatchDesktopResolution = 1
+$EnablePassiveToggles = 1
+$Passive_09_SearingBlade = 0
+$Passive_10_ChillingBlade = 0
+$Passive_11_JoltingBlade = 0
+$Passive_12_Focus = 0
+$Passive_13_StrongArm = 0
+$Passive_14_ClearMind = 0
+$Passive_15_HeartyBones = 0
+$Passive_16_Serenity = 0
+$Passive_17_Quickness = 0
+$Passive_18_Plunder = 0
+$Passive_19_SneakAttack = 0
+$Passive_20_Intercept = 0
+$Passive_21_ShieldMastery = 0
+$Passive_22_OneHanded = 0
+$Passive_23_ForceOfWill = 0
+$Passive_24_Berserk = 0
+$Passive_25_Providence = 0
+$Passive_26_BloodFury = 0
+$Passive_27_VedasGift = 0
+$Passive_28_Rapidfire = 0
+$Passive_29_Insight = 0
+
+[Symbol]
+@NewGameInitPatch = va(0x004A623D)
+@Guardians = va(0x02CA6170)
+@CurrentGuardian = va(0x02CA61A0)
+@PrevGuardian = va(0x0082D9A8)
+@AuraTimer = va(0x00C2DD3C)
+@ConfigWindowModeStore = va(0x00450A60)
+@WindowedMode = va(0x00661E94)
+@BeforeCreateGameWindow = va(0x004E5FE4)
+@WindowAddCaptionBlock = va(0x004E5651)
+@WndProcSysMenuCheck = va(0x004E65AF)
+@ScreenWidth = va(0x0198A428)
+@ScreenHeight = va(0x0198A41C)
+@GameHwnd = va(0x00C81774)
+@GetSystemMetrics = export("user32.dll", "GetSystemMetrics")
+@SetForegroundWindow = export("user32.dll", "SetForegroundWindow")
+@ElemAuraLoop = va(0x00445A70)
+@ElemAuraFound = va(0x00445ACD)
+@ElemAuraNotFound = va(0x00445A8B)
+@ElemDmgLoop = va(0x004DFF40)
+@ElemDmgFound = va(0x004DFF58)
+@ElemDmgNotFound = va(0x004DFF5D)
+@ElemProcLoop = va(0x004DFF92)
+@ElemProcFound = va(0x004DFFAA)
+@ElemProcNotFound = va(0x004DFFAF)
+
+; ----------------------------------------------------------------------------
+; New Game Hook: unlock all 12 Guardian Spirits right at New Game init
+; Original instruction (10 bytes): C7 05 70 61 CA 02 01 00 00 00
+;   mov dword ptr [0x02CA6170], 1
+; ----------------------------------------------------------------------------
+[Hook]
+name = "NewGameUnlockAllGuardians"
+target = @NewGameInitPatch
+expected = "C7 05 70 61 CA 02 01 00 00 00"
+on_enter = {
+    if ($UnlockAllGuardians != 0) {
+        min_exp = max(1, $InitialSpiritExp)
+        i = 0
+        while (i < 12) {
+            i32[@Guardians + i * 4] = min_exp
+            i += 1
+        }
+        if ($EnableLogging != 0) {
+            log("[GuardianMod] New Game init: unlocked all 12 Guardian Spirits (EXP={0})", min_exp)
+        }
+        skip_original()
+    }
+}
+
+; ----------------------------------------------------------------------------
+; Force Windowed Mode Hook (backup for config.ini WindowMode=1):
+; Ensures g_WindowedMode (0x00661E94) is non-zero when loaded from config.ini
+; Original instruction (5 bytes): A3 94 1E 66 00
+;   mov dword ptr [0x00661E94], eax
+; ----------------------------------------------------------------------------
+[Hook]
+name = "ForceWindowedModeForBorderless"
+if = $BorderlessWindow != 0 && $ForceWindowedMode != 0
+target = @ConfigWindowModeStore
+expected = "A3 94 1E 66 00"
+on_enter = {
+    if (eax == 0) {
+        eax = 1
+        if ($EnableLogging != 0) {
+            log("[GuardianMod] Forced WindowMode=1 so borderless window can be applied")
+        }
+    }
+}
+
+; ----------------------------------------------------------------------------
+; Borderless Window Setup Hook (before CreateGameWindow at 0x004E5FE4):
+; Ensures windowed mode and optionally matches desktop resolution so the game's
+; WS_POPUP window covers the full monitor cleanly without touching the F10 popup.
+; ----------------------------------------------------------------------------
+[Hook]
+name = "SetupBorderlessBeforeWindow"
+if = $BorderlessWindow != 0
+target = @BeforeCreateGameWindow
+expected = "83 3D 94 1E 66 00 00"
+on_enter = {
+    if ($ForceWindowedMode != 0 && i32[@WindowedMode] == 0) {
+        i32[@WindowedMode] = 1
+    }
+    if ($MatchDesktopResolution != 0) {
+        desk_w = call(@GetSystemMetrics, "stdcall", 0)
+        desk_h = call(@GetSystemMetrics, "stdcall", 1)
+        if (desk_w >= 640 && desk_h >= 480) {
+            i32[@ScreenWidth] = desk_w
+            i32[@ScreenHeight] = desk_h
+        }
+    }
+    if ($EnableLogging != 0) {
+        log("[GuardianMod] Borderless Window active ({0}x{1}, WindowMode={2})", i32[@ScreenWidth], i32[@ScreenHeight], i32[@WindowedMode])
+    }
+}
+
+; ----------------------------------------------------------------------------
+; Borderless Style Patch (0x004E5651):
+; Skips adding WS_CAPTION/border flags even if resolution < desktop size.
+; Original (15 bytes): 56 6A F0 FF 35 74 17 C8 00 FF 15 A4 12 52 00
+; ----------------------------------------------------------------------------
+[Patch]
+name = "BorderlessSkipCaptionStyle"
+if = $BorderlessWindow != 0
+target = @WindowAddCaptionBlock
+expected = "56 6A F0 FF 35 74 17 C8 00 FF 15 A4 12 52 00"
+nop = 15
+
+; ----------------------------------------------------------------------------
+; Suppress SC_KEYMENU in XANADU.exe WndProc (0x004E65AF):
+; Prevents F10/Alt from triggering a modal system menu pause in windowed mode.
+; Original (6 bytes): 0F 84 E4 FE FF FF (je 0x4e6499) -> jmp 0x4e6499 + nop
+; ----------------------------------------------------------------------------
+[Patch]
+name = "SuppressSysKeyMenuInBorderless"
+if = $BorderlessWindow != 0
+target = @WndProcSysMenuCheck
+expected = "0F 84 E4 FE FF FF"
+bytes = "E9 E5 FE FF FF 90"
+
+; ----------------------------------------------------------------------------
+; Save Load & Active Game Watcher:
+; Unlocks any spirit still below InitialSpiritExp once Sylphid is unlocked,
+; while preserving higher EXP/levels on already-unlocked spirits.
+; ----------------------------------------------------------------------------
+[Tick]
+name = "SaveLoadGuardianUnlocker"
+interval_ms = 100
+code = {
+    if ($UnlockAllGuardians != 0 && is_readable(@Guardians, 48) && i32[@Guardians] >= 1) {
+        min_exp = max(1, $InitialSpiritExp)
+        unlocked_count = 0
+        i = 0
+        while (i < 12) {
+            if (i32[@Guardians + i * 4] < min_exp) {
+                i32[@Guardians + i * 4] = min_exp
+                unlocked_count += 1
+            }
+            i += 1
+        }
+        if (unlocked_count > 0 && $EnableLogging != 0) {
+            log("[GuardianMod] Unlocked {0} Guardian Spirit(s) to EXP {1} (all 12 active).", unlocked_count, min_exp)
+        }
+    }
+}
+
+; ----------------------------------------------------------------------------
+; On-The-Fly Guardian Cycling Hotkey (F5)
+; Cycles to the next unlocked Guardian Spirit and triggers visual aura switch.
+; ----------------------------------------------------------------------------
+[Hotkey]
+name = "CycleGuardianSpirit"
+key = "F5"
+on_press = {
+    if ($EnableCycleHotkey != 0 && is_readable(@Guardians, 48) && is_readable(@CurrentGuardian, 4) && i32[@Guardians] >= 1) {
+        cur = i32[@CurrentGuardian]
+        if (cur >= 0 && cur < 11) {
+            next = cur + 1
+        } else {
+            next = 0
+        }
+        tries = 0
+        while (tries < 12 && i32[@Guardians + next * 4] < 1) {
+            next = next + 1
+            if (next >= 12) {
+                next = 0
+            }
+            tries += 1
+        }
+        if (i32[@Guardians + next * 4] >= 1) {
+            if (is_readable(@PrevGuardian, 4)) {
+                i32[@PrevGuardian] = cur
+            }
+            if (is_readable(@AuraTimer, 4)) {
+                i32[@AuraTimer] = 0x1E
+            }
+            i32[@CurrentGuardian] = next
+            if ($EnableLogging != 0) {
+                log("[GuardianMod] Cycled Guardian Spirit: [{0}] -> [{1}]", cur, next)
+            }
+        }
+    }
+}
+
+; ----------------------------------------------------------------------------
+; F10 Mod Menu Toggle Hotkey
+; Replaces TxtModLoader's built-in ToggleGuiKey (set to None in modloader.ini)
+; so F10 toggles cleanly once and restores focus to XANADU.exe on close.
+; ----------------------------------------------------------------------------
+[Hotkey]
+name = "ToggleModMenu"
+key = "F10"
+on_press = {
+    is_open = toggle_gui()
+    if (is_open == 0 && is_readable(@GameHwnd, 4)) {
+        hwnd = u32[@GameHwnd]
+        if (hwnd != 0) {
+            call(@SetForegroundWindow, "stdcall", hwnd)
+        }
+    }
+}
+
+; ----------------------------------------------------------------------------
+; In-Game Mod Menu UI (Press F10 to open/hide)
+; ----------------------------------------------------------------------------
+[UI]
+tab = "Guardian Spirits"
+widgets = {
+    header("Mod Settings")
+    checkbox("Unlock All 12 Guardian Spirits", var=$UnlockAllGuardians)
+    checkbox("Enable F5 Cycle Hotkey", var=$EnableCycleHotkey)
+    checkbox("Enable Mod Logging", var=$EnableLogging)
+    input_int("Initial Spirit EXP", var=$InitialSpiritExp, min=1, max=999999, step=1)
+
+    header("Equipped Guardian Spirit (In-Game)")
+    combo("Active Spirit", mem=i32[@CurrentGuardian], options="-1:None,0:0 - Sylphid (Max HP),1:1 - Damonkatze (Max SP),2:2 - Sorcerian (Magic Power),3:3 - Belladonna (Potion Efficacy),4:4 - Durendal (Proficiency Gains),5:5 - Zwerg (Drop Rate),6:6 - Vanaporte (Charisma),7:7 - Flugel (EXP Earned),8:8 - Ganesha (Status Resist),9:9 - Grey Ash (Armlet),10:10 - Celbesk (Equipment),11:11 - Bella Freude (Bonus Points)")
+    button("Cycle Next Guardian (With Aura)", on_click={
+        if (is_readable(@Guardians, 48) && is_readable(@CurrentGuardian, 4) && i32[@Guardians] >= 1) {
+            cur = i32[@CurrentGuardian]
+            if (cur >= 0 && cur < 11) {
+                next = cur + 1
+            } else {
+                next = 0
+            }
+            tries = 0
+            while (tries < 12 && i32[@Guardians + next * 4] < 1) {
+                next = next + 1
+                if (next >= 12) {
+                    next = 0
+                }
+                tries += 1
+            }
+            if (i32[@Guardians + next * 4] >= 1) {
+                if (is_readable(@PrevGuardian, 4)) {
+                    i32[@PrevGuardian] = cur
+                }
+                if (is_readable(@AuraTimer, 4)) {
+                    i32[@AuraTimer] = 0x1E
+                }
+                i32[@CurrentGuardian] = next
+                if ($EnableLogging != 0) {
+                    log("[GuardianMod] UI Cycled Guardian Spirit: [{0}] -> [{1}]", cur, next)
+                }
+            }
+        }
+    })
+
+    header("Guardian Spirit EXP")
+    input_int("0. Sylphid (Max HP)", mem=i32[@Guardians + 0], min=0, max=999999, step=100)
+    input_int("1. Damonkatze (Max SP)", mem=i32[@Guardians + 4], min=0, max=999999, step=100)
+    input_int("2. Sorcerian (Magic Power)", mem=i32[@Guardians + 8], min=0, max=999999, step=100)
+    input_int("3. Belladonna (Potion Efficacy)", mem=i32[@Guardians + 12], min=0, max=999999, step=100)
+    input_int("4. Durendal (Proficiency Gains)", mem=i32[@Guardians + 16], min=0, max=999999, step=100)
+    input_int("5. Zwerg (Drop Rate)", mem=i32[@Guardians + 20], min=0, max=999999, step=100)
+    input_int("6. Vanaporte (Charisma)", mem=i32[@Guardians + 24], min=0, max=999999, step=100)
+    input_int("7. Flugel (EXP Earned)", mem=i32[@Guardians + 28], min=0, max=999999, step=100)
+    input_int("8. Ganesha (Status Resist)", mem=i32[@Guardians + 32], min=0, max=999999, step=100)
+    input_int("9. Grey Ash (Armlet)", mem=i32[@Guardians + 36], min=0, max=999999, step=100)
+    input_int("10. Celbesk (Equipment)", mem=i32[@Guardians + 40], min=0, max=999999, step=100)
+    input_int("11. Bella Freude (Bonus Points)", mem=i32[@Guardians + 44], min=0, max=999999, step=100)
+}
+
+[UI]
+tab = "Display"
+widgets = {
+    header("Borderless Window")
+    checkbox("Borderless Window (restart game to fully apply)", var=$BorderlessWindow, reload=true)
+    checkbox("Match Desktop Resolution", var=$MatchDesktopResolution)
+    checkbox("Force game Windowed Mode", var=$ForceWindowedMode)
+    label("Game Resolution: {i32[@ScreenWidth]} x {i32[@ScreenHeight]} | WindowMode: {i32[@WindowedMode]}")
+    label("Tip: Match Desktop Resolution keeps mouse coordinates aligned with the borderless window.")
+    button("Close Mod Menu (F10)", on_click={
+        is_open = toggle_gui()
+        if (is_open == 0 && is_readable(@GameHwnd, 4)) {
+            hwnd = u32[@GameHwnd]
+            if (hwnd != 0) {
+                call(@SetForegroundWindow, "stdcall", hwnd)
+            }
+        }
+    })
+}
+
+; ============================================================================
+; Passive Skill Effect Toggles (21 Passives, 52 Constant Sites + 3 Elem Loops)
+; ============================================================================
+; --- Searing Blade (Imbue Weapon with Flame) (ID 0x09) ---
+[Patch]
+name = "Passive_09_SearingBlade_ON_1"
+if = $EnablePassiveToggles != 0 && $Passive_09_SearingBlade != 0
+target = va(0x0049CBB1)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 65"
+
+[Patch]
+name = "Passive_09_SearingBlade_OFF_1"
+if = $EnablePassiveToggles != 0 && $Passive_09_SearingBlade == 0
+target = va(0x0049CBC0)
+expected = "74 56"
+nop = 2
+
+; --- Chilling Blade (Imbue Weapon with Ice) (ID 0x0A) ---
+[Patch]
+name = "Passive_10_ChillingBlade_ON_1"
+if = $EnablePassiveToggles != 0 && $Passive_10_ChillingBlade != 0
+target = va(0x0049CBD0)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 51"
+
+[Patch]
+name = "Passive_10_ChillingBlade_OFF_1"
+if = $EnablePassiveToggles != 0 && $Passive_10_ChillingBlade == 0
+target = va(0x0049CBDF)
+expected = "74 42"
+nop = 2
+
+; --- Jolting Blade (Imbue Weapon with Electricity) (ID 0x0B) ---
+[Patch]
+name = "Passive_11_JoltingBlade_ON_1"
+if = $EnablePassiveToggles != 0 && $Passive_11_JoltingBlade != 0
+target = va(0x0049CBF0)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 18"
+
+[Patch]
+name = "Passive_11_JoltingBlade_OFF_1"
+if = $EnablePassiveToggles != 0 && $Passive_11_JoltingBlade == 0
+target = va(0x0049CBFF)
+expected = "74 09"
+nop = 2
+
+; --- Focus (Critical Hit Damage Up) (ID 0x0C) ---
+[Patch]
+name = "Passive_12_Focus_ON_1"
+if = $EnablePassiveToggles != 0 && $Passive_12_Focus != 0
+target = va(0x00497350)
+expected = "8B 04 95 5C 61 CA 02"
+bytes = "EB 18"
+
+[Patch]
+name = "Passive_12_Focus_OFF_1"
+if = $EnablePassiveToggles != 0 && $Passive_12_Focus == 0
+target = va(0x0049735F)
+expected = "74 09"
+nop = 2
+
+[Patch]
+name = "Passive_12_Focus_ON_2"
+if = $EnablePassiveToggles != 0 && $Passive_12_Focus != 0
+target = va(0x004973A1)
+expected = "8B 04 8D 5C 61 CA 02"
+bytes = "EB 18"
+
+[Patch]
+name = "Passive_12_Focus_OFF_2"
+if = $EnablePassiveToggles != 0 && $Passive_12_Focus == 0
+target = va(0x004973B0)
+expected = "74 09"
+nop = 2
+
+; --- Strong Arm (+3 STR) (ID 0x0D) ---
+[Patch]
+name = "Passive_13_StrongArm_ON_1"
+if = $EnablePassiveToggles != 0 && $Passive_13_StrongArm != 0
+target = va(0x0044DA70)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 22"
+
+[Patch]
+name = "Passive_13_StrongArm_OFF_1"
+if = $EnablePassiveToggles != 0 && $Passive_13_StrongArm == 0
+target = va(0x0044DA7F)
+expected = "74 13"
+nop = 2
+
+[Patch]
+name = "Passive_13_StrongArm_ON_2"
+if = $EnablePassiveToggles != 0 && $Passive_13_StrongArm != 0
+target = va(0x00465A50)
+expected = "8B 04 BD 5C 61 CA 02"
+bytes = "EB 18"
+
+[Patch]
+name = "Passive_13_StrongArm_OFF_2"
+if = $EnablePassiveToggles != 0 && $Passive_13_StrongArm == 0
+target = va(0x00465A5F)
+expected = "74 09"
+nop = 2
+
+[Patch]
+name = "Passive_13_StrongArm_ON_3"
+if = $EnablePassiveToggles != 0 && $Passive_13_StrongArm != 0
+target = va(0x004666A0)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "E9 B4 00 00 00"
+
+[Patch]
+name = "Passive_13_StrongArm_OFF_3"
+if = $EnablePassiveToggles != 0 && $Passive_13_StrongArm == 0
+target = va(0x004666AF)
+expected = "0F 84 A4 00 00 00"
+nop = 6
+
+[Patch]
+name = "Passive_13_StrongArm_ON_4"
+if = $EnablePassiveToggles != 0 && $Passive_13_StrongArm != 0
+target = va(0x0046CFD0)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "E9 A4 00 00 00"
+
+[Patch]
+name = "Passive_13_StrongArm_OFF_4"
+if = $EnablePassiveToggles != 0 && $Passive_13_StrongArm == 0
+target = va(0x0046CFDF)
+expected = "0F 84 94 00 00 00"
+nop = 6
+
+; --- Clear Mind (+3 INT) (ID 0x0E) ---
+[Patch]
+name = "Passive_14_ClearMind_ON_1"
+if = $EnablePassiveToggles != 0 && $Passive_14_ClearMind != 0
+target = va(0x0044DAD0)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB C2"
+
+[Patch]
+name = "Passive_14_ClearMind_OFF_1"
+if = $EnablePassiveToggles != 0 && $Passive_14_ClearMind == 0
+target = va(0x0044DADF)
+expected = "74 B3"
+nop = 2
+
+[Patch]
+name = "Passive_14_ClearMind_ON_2"
+if = $EnablePassiveToggles != 0 && $Passive_14_ClearMind != 0
+target = va(0x00465BB3)
+expected = "8B 04 BD 5C 61 CA 02"
+bytes = "EB 18"
+
+[Patch]
+name = "Passive_14_ClearMind_OFF_2"
+if = $EnablePassiveToggles != 0 && $Passive_14_ClearMind == 0
+target = va(0x00465BC2)
+expected = "74 09"
+nop = 2
+
+[Patch]
+name = "Passive_14_ClearMind_ON_3"
+if = $EnablePassiveToggles != 0 && $Passive_14_ClearMind != 0
+target = va(0x004666D0)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "E9 84 00 00 00"
+
+[Patch]
+name = "Passive_14_ClearMind_OFF_3"
+if = $EnablePassiveToggles != 0 && $Passive_14_ClearMind == 0
+target = va(0x004666DF)
+expected = "74 78"
+nop = 2
+
+[Patch]
+name = "Passive_14_ClearMind_ON_4"
+if = $EnablePassiveToggles != 0 && $Passive_14_ClearMind != 0
+target = va(0x0046D000)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 77"
+
+[Patch]
+name = "Passive_14_ClearMind_OFF_4"
+if = $EnablePassiveToggles != 0 && $Passive_14_ClearMind == 0
+target = va(0x0046D00F)
+expected = "74 68"
+nop = 2
+
+; --- Hearty Bones (+3 CON) (ID 0x0F) ---
+[Patch]
+name = "Passive_15_HeartyBones_ON_1"
+if = $EnablePassiveToggles != 0 && $Passive_15_HeartyBones != 0
+target = va(0x0044DB60)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "E9 2F FF FF FF"
+
+[Patch]
+name = "Passive_15_HeartyBones_OFF_1"
+if = $EnablePassiveToggles != 0 && $Passive_15_HeartyBones == 0
+target = va(0x0044DB6F)
+expected = "0F 84 1F FF FF FF"
+nop = 6
+
+[Patch]
+name = "Passive_15_HeartyBones_ON_2"
+if = $EnablePassiveToggles != 0 && $Passive_15_HeartyBones != 0
+target = va(0x00465E80)
+expected = "8B 04 BD 5C 61 CA 02"
+bytes = "EB 18"
+
+[Patch]
+name = "Passive_15_HeartyBones_OFF_2"
+if = $EnablePassiveToggles != 0 && $Passive_15_HeartyBones == 0
+target = va(0x00465E8F)
+expected = "74 09"
+nop = 2
+
+[Patch]
+name = "Passive_15_HeartyBones_ON_3"
+if = $EnablePassiveToggles != 0 && $Passive_15_HeartyBones != 0
+target = va(0x00466714)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 43"
+
+[Patch]
+name = "Passive_15_HeartyBones_OFF_3"
+if = $EnablePassiveToggles != 0 && $Passive_15_HeartyBones == 0
+target = va(0x00466723)
+expected = "74 34"
+nop = 2
+
+[Patch]
+name = "Passive_15_HeartyBones_ON_4"
+if = $EnablePassiveToggles != 0 && $Passive_15_HeartyBones != 0
+target = va(0x0046D040)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 37"
+
+[Patch]
+name = "Passive_15_HeartyBones_OFF_4"
+if = $EnablePassiveToggles != 0 && $Passive_15_HeartyBones == 0
+target = va(0x0046D04F)
+expected = "74 28"
+nop = 2
+
+; --- Serenity (+3 MND) (ID 0x10) ---
+[Patch]
+name = "Passive_16_Serenity_ON_1"
+if = $EnablePassiveToggles != 0 && $Passive_16_Serenity != 0
+target = va(0x0044DA00)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 22"
+
+[Patch]
+name = "Passive_16_Serenity_OFF_1"
+if = $EnablePassiveToggles != 0 && $Passive_16_Serenity == 0
+target = va(0x0044DA0F)
+expected = "74 13"
+nop = 2
+
+[Patch]
+name = "Passive_16_Serenity_ON_2"
+if = $EnablePassiveToggles != 0 && $Passive_16_Serenity != 0
+target = va(0x00465FE0)
+expected = "8B 04 BD 5C 61 CA 02"
+bytes = "EB 18"
+
+[Patch]
+name = "Passive_16_Serenity_OFF_2"
+if = $EnablePassiveToggles != 0 && $Passive_16_Serenity == 0
+target = va(0x00465FEF)
+expected = "74 09"
+nop = 2
+
+[Patch]
+name = "Passive_16_Serenity_ON_3"
+if = $EnablePassiveToggles != 0 && $Passive_16_Serenity != 0
+target = va(0x00466740)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 17"
+
+[Patch]
+name = "Passive_16_Serenity_OFF_3"
+if = $EnablePassiveToggles != 0 && $Passive_16_Serenity == 0
+target = va(0x0046674F)
+expected = "74 08"
+nop = 2
+
+[Patch]
+name = "Passive_16_Serenity_ON_4"
+if = $EnablePassiveToggles != 0 && $Passive_16_Serenity != 0
+target = va(0x0046D060)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 17"
+
+[Patch]
+name = "Passive_16_Serenity_OFF_4"
+if = $EnablePassiveToggles != 0 && $Passive_16_Serenity == 0
+target = va(0x0046D06F)
+expected = "74 08"
+nop = 2
+
+; --- Quickness (+3 REF) (ID 0x11) ---
+[Patch]
+name = "Passive_17_Quickness_ON_1"
+if = $EnablePassiveToggles != 0 && $Passive_17_Quickness != 0
+target = va(0x0044DB14)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "E9 7B FF FF FF"
+
+[Patch]
+name = "Passive_17_Quickness_OFF_1"
+if = $EnablePassiveToggles != 0 && $Passive_17_Quickness == 0
+target = va(0x0044DB23)
+expected = "0F 84 6B FF FF FF"
+nop = 6
+
+[Patch]
+name = "Passive_17_Quickness_ON_2"
+if = $EnablePassiveToggles != 0 && $Passive_17_Quickness != 0
+target = va(0x00465D20)
+expected = "8B 04 BD 5C 61 CA 02"
+bytes = "EB 18"
+
+[Patch]
+name = "Passive_17_Quickness_OFF_2"
+if = $EnablePassiveToggles != 0 && $Passive_17_Quickness == 0
+target = va(0x00465D2F)
+expected = "74 09"
+nop = 2
+
+[Patch]
+name = "Passive_17_Quickness_ON_3"
+if = $EnablePassiveToggles != 0 && $Passive_17_Quickness != 0
+target = va(0x004666F2)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 65"
+
+[Patch]
+name = "Passive_17_Quickness_OFF_3"
+if = $EnablePassiveToggles != 0 && $Passive_17_Quickness == 0
+target = va(0x00466701)
+expected = "74 56"
+nop = 2
+
+[Patch]
+name = "Passive_17_Quickness_ON_4"
+if = $EnablePassiveToggles != 0 && $Passive_17_Quickness != 0
+target = va(0x0046D020)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 57"
+
+[Patch]
+name = "Passive_17_Quickness_OFF_4"
+if = $EnablePassiveToggles != 0 && $Passive_17_Quickness == 0
+target = va(0x0046D02F)
+expected = "74 48"
+nop = 2
+
+; --- Plunder (Gold Dropped from Enemies Up) (ID 0x12) ---
+[Patch]
+name = "Passive_18_Plunder_ON_1"
+if = $EnablePassiveToggles != 0 && $Passive_18_Plunder != 0
+target = va(0x004978A1)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 17"
+
+[Patch]
+name = "Passive_18_Plunder_OFF_1"
+if = $EnablePassiveToggles != 0 && $Passive_18_Plunder == 0
+target = va(0x004978B0)
+expected = "74 08"
+nop = 2
+
+; --- Sneak Attack (Back Attack Damage Up) (ID 0x13) ---
+[Patch]
+name = "Passive_19_SneakAttack_ON_1"
+if = $EnablePassiveToggles != 0 && $Passive_19_SneakAttack != 0
+target = va(0x0044E390)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 17"
+
+[Patch]
+name = "Passive_19_SneakAttack_OFF_1"
+if = $EnablePassiveToggles != 0 && $Passive_19_SneakAttack == 0
+target = va(0x0044E39F)
+expected = "74 08"
+nop = 2
+
+[Patch]
+name = "Passive_19_SneakAttack_ON_2"
+if = $EnablePassiveToggles != 0 && $Passive_19_SneakAttack != 0
+target = va(0x00497329)
+expected = "B8 5C 61 CA 02"
+bytes = "EB 1B"
+
+; --- Intercept (Chance to Counter Enemy Attack) (ID 0x14) ---
+[Patch]
+name = "Passive_20_Intercept_ON_1"
+if = $EnablePassiveToggles != 0 && $Passive_20_Intercept != 0
+target = va(0x00496CF2)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 3D"
+
+[Patch]
+name = "Passive_20_Intercept_OFF_1"
+if = $EnablePassiveToggles != 0 && $Passive_20_Intercept == 0
+target = va(0x00496D01)
+expected = "74 2E"
+nop = 2
+
+; --- Shield Mastery (Shield Block Chance Up) (ID 0x15) ---
+[Patch]
+name = "Passive_21_ShieldMastery_ON_1"
+if = $EnablePassiveToggles != 0 && $Passive_21_ShieldMastery != 0
+target = va(0x004900A0)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 18"
+
+[Patch]
+name = "Passive_21_ShieldMastery_OFF_1"
+if = $EnablePassiveToggles != 0 && $Passive_21_ShieldMastery == 0
+target = va(0x004900AF)
+expected = "74 09"
+nop = 2
+
+[Patch]
+name = "Passive_21_ShieldMastery_ON_2"
+if = $EnablePassiveToggles != 0 && $Passive_21_ShieldMastery != 0
+target = va(0x00490174)
+expected = "8B 14 8D 5C 61 CA 02"
+bytes = "EB 18"
+
+[Patch]
+name = "Passive_21_ShieldMastery_OFF_2"
+if = $EnablePassiveToggles != 0 && $Passive_21_ShieldMastery == 0
+target = va(0x00490183)
+expected = "74 09"
+nop = 2
+
+; --- One-Handed (Wield 2H Weapons in 1 Hand) (ID 0x16) ---
+[Patch]
+name = "Passive_22_OneHanded_ON_1"
+if = $EnablePassiveToggles != 0 && $Passive_22_OneHanded != 0
+target = va(0x004AF790)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 17"
+
+[Patch]
+name = "Passive_22_OneHanded_OFF_1"
+if = $EnablePassiveToggles != 0 && $Passive_22_OneHanded == 0
+target = va(0x004AF79F)
+expected = "74 08"
+nop = 2
+
+[Patch]
+name = "Passive_22_OneHanded_ON_2"
+if = $EnablePassiveToggles != 0 && $Passive_22_OneHanded != 0
+target = va(0x004B57F0)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 18"
+
+[Patch]
+name = "Passive_22_OneHanded_OFF_2"
+if = $EnablePassiveToggles != 0 && $Passive_22_OneHanded == 0
+target = va(0x004B57FF)
+expected = "74 09"
+nop = 2
+
+[Patch]
+name = "Passive_22_OneHanded_ON_3"
+if = $EnablePassiveToggles != 0 && $Passive_22_OneHanded != 0
+target = va(0x004BE9C3)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 17"
+
+[Patch]
+name = "Passive_22_OneHanded_OFF_3"
+if = $EnablePassiveToggles != 0 && $Passive_22_OneHanded == 0
+target = va(0x004BE9D2)
+expected = "74 08"
+nop = 2
+
+[Patch]
+name = "Passive_22_OneHanded_ON_4"
+if = $EnablePassiveToggles != 0 && $Passive_22_OneHanded != 0
+target = va(0x004BEA20)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 17"
+
+[Patch]
+name = "Passive_22_OneHanded_OFF_4"
+if = $EnablePassiveToggles != 0 && $Passive_22_OneHanded == 0
+target = va(0x004BEA2F)
+expected = "74 08"
+nop = 2
+
+[Patch]
+name = "Passive_22_OneHanded_ON_5"
+if = $EnablePassiveToggles != 0 && $Passive_22_OneHanded != 0
+target = va(0x004BEAE0)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 17"
+
+[Patch]
+name = "Passive_22_OneHanded_OFF_5"
+if = $EnablePassiveToggles != 0 && $Passive_22_OneHanded == 0
+target = va(0x004BEAEF)
+expected = "74 08"
+nop = 2
+
+[Patch]
+name = "Passive_22_OneHanded_ON_6"
+if = $EnablePassiveToggles != 0 && $Passive_22_OneHanded != 0
+target = va(0x004DF480)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 18"
+
+[Patch]
+name = "Passive_22_OneHanded_OFF_6"
+if = $EnablePassiveToggles != 0 && $Passive_22_OneHanded == 0
+target = va(0x004DF48F)
+expected = "74 09"
+nop = 2
+
+; --- Force of Will (Chance to Survive Mortal Blow) (ID 0x17) ---
+[Patch]
+name = "Passive_23_ForceOfWill_ON_1"
+if = $EnablePassiveToggles != 0 && $Passive_23_ForceOfWill != 0
+target = va(0x004E0590)
+expected = "8B 34 85 5C 61 CA 02"
+bytes = "EB 1D"
+
+[Patch]
+name = "Passive_23_ForceOfWill_OFF_1"
+if = $EnablePassiveToggles != 0 && $Passive_23_ForceOfWill == 0
+target = va(0x004E059F)
+expected = "74 0E"
+nop = 2
+
+; --- Berserk (+Attack Power / -Defense) (ID 0x18) ---
+[Patch]
+name = "Passive_24_Berserk_ON_1"
+if = $EnablePassiveToggles != 0 && $Passive_24_Berserk != 0
+target = va(0x0044E520)
+expected = "8B 04 8D 5C 61 CA 02"
+bytes = "EB 18"
+
+[Patch]
+name = "Passive_24_Berserk_OFF_1"
+if = $EnablePassiveToggles != 0 && $Passive_24_Berserk == 0
+target = va(0x0044E52F)
+expected = "74 09"
+nop = 2
+
+[Patch]
+name = "Passive_24_Berserk_ON_2"
+if = $EnablePassiveToggles != 0 && $Passive_24_Berserk != 0
+target = va(0x0044E680)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 17"
+
+[Patch]
+name = "Passive_24_Berserk_OFF_2"
+if = $EnablePassiveToggles != 0 && $Passive_24_Berserk == 0
+target = va(0x0044E68F)
+expected = "74 08"
+nop = 2
+
+[Patch]
+name = "Passive_24_Berserk_ON_3"
+if = $EnablePassiveToggles != 0 && $Passive_24_Berserk != 0
+target = va(0x0044E7B4)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 23"
+
+[Patch]
+name = "Passive_24_Berserk_OFF_3"
+if = $EnablePassiveToggles != 0 && $Passive_24_Berserk == 0
+target = va(0x0044E7C3)
+expected = "74 14"
+nop = 2
+
+; --- Providence (+Defense / -Attack Power) (ID 0x19) ---
+[Patch]
+name = "Passive_25_Providence_ON_1"
+if = $EnablePassiveToggles != 0 && $Passive_25_Providence != 0
+target = va(0x0044E560)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 17"
+
+[Patch]
+name = "Passive_25_Providence_OFF_1"
+if = $EnablePassiveToggles != 0 && $Passive_25_Providence == 0
+target = va(0x0044E56F)
+expected = "74 08"
+nop = 2
+
+[Patch]
+name = "Passive_25_Providence_ON_2"
+if = $EnablePassiveToggles != 0 && $Passive_25_Providence != 0
+target = va(0x0044E641)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 18"
+
+[Patch]
+name = "Passive_25_Providence_OFF_2"
+if = $EnablePassiveToggles != 0 && $Passive_25_Providence == 0
+target = va(0x0044E650)
+expected = "74 09"
+nop = 2
+
+[Patch]
+name = "Passive_25_Providence_ON_3"
+if = $EnablePassiveToggles != 0 && $Passive_25_Providence != 0
+target = va(0x0044E780)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 17"
+
+[Patch]
+name = "Passive_25_Providence_OFF_3"
+if = $EnablePassiveToggles != 0 && $Passive_25_Providence == 0
+target = va(0x0044E78F)
+expected = "74 08"
+nop = 2
+
+; --- Blood Fury (Attack Power Up as HP Decreases) (ID 0x1A) ---
+[Patch]
+name = "Passive_26_BloodFury_ON_1"
+if = $EnablePassiveToggles != 0 && $Passive_26_BloodFury != 0
+target = va(0x0044E452)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 17"
+
+[Patch]
+name = "Passive_26_BloodFury_OFF_1"
+if = $EnablePassiveToggles != 0 && $Passive_26_BloodFury == 0
+target = va(0x0044E461)
+expected = "74 08"
+nop = 2
+
+[Patch]
+name = "Passive_26_BloodFury_ON_2"
+if = $EnablePassiveToggles != 0 && $Passive_26_BloodFury != 0
+target = va(0x004B60D0)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "E9 72 02 00 00"
+
+[Patch]
+name = "Passive_26_BloodFury_OFF_2"
+if = $EnablePassiveToggles != 0 && $Passive_26_BloodFury == 0
+target = va(0x004B60DF)
+expected = "0F 84 62 02 00 00"
+nop = 6
+
+; --- Veda's Gift (Movement Speed Up) (ID 0x1B) ---
+[Patch]
+name = "Passive_27_VedasGift_ON_1"
+if = $EnablePassiveToggles != 0 && $Passive_27_VedasGift != 0
+target = va(0x00490B20)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 18"
+
+[Patch]
+name = "Passive_27_VedasGift_OFF_1"
+if = $EnablePassiveToggles != 0 && $Passive_27_VedasGift == 0
+target = va(0x00490B2F)
+expected = "74 09"
+nop = 2
+
+[Patch]
+name = "Passive_27_VedasGift_ON_2"
+if = $EnablePassiveToggles != 0 && $Passive_27_VedasGift != 0
+target = va(0x00490BE0)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 1A"
+
+[Patch]
+name = "Passive_27_VedasGift_OFF_2"
+if = $EnablePassiveToggles != 0 && $Passive_27_VedasGift == 0
+target = va(0x00490BEF)
+expected = "74 0B"
+nop = 2
+
+[Patch]
+name = "Passive_27_VedasGift_ON_3"
+if = $EnablePassiveToggles != 0 && $Passive_27_VedasGift != 0
+target = va(0x0049B374)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 17"
+
+[Patch]
+name = "Passive_27_VedasGift_OFF_3"
+if = $EnablePassiveToggles != 0 && $Passive_27_VedasGift == 0
+target = va(0x0049B383)
+expected = "74 08"
+nop = 2
+
+; --- Rapidfire (Attack Speed Up) (ID 0x1C) ---
+[Patch]
+name = "Passive_28_Rapidfire_ON_1"
+if = $EnablePassiveToggles != 0 && $Passive_28_Rapidfire != 0
+target = va(0x00490B60)
+expected = "8B 14 85 5C 61 CA 02"
+bytes = "EB 18"
+
+[Patch]
+name = "Passive_28_Rapidfire_OFF_1"
+if = $EnablePassiveToggles != 0 && $Passive_28_Rapidfire == 0
+target = va(0x00490B6F)
+expected = "74 09"
+nop = 2
+
+[Patch]
+name = "Passive_28_Rapidfire_ON_2"
+if = $EnablePassiveToggles != 0 && $Passive_28_Rapidfire != 0
+target = va(0x0049B3A3)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 17"
+
+[Patch]
+name = "Passive_28_Rapidfire_OFF_2"
+if = $EnablePassiveToggles != 0 && $Passive_28_Rapidfire == 0
+target = va(0x0049B3B2)
+expected = "74 08"
+nop = 2
+
+; --- Insight (View Enemy HP & Stats) (ID 0x1D) ---
+[Patch]
+name = "Passive_29_Insight_ON_1"
+if = $EnablePassiveToggles != 0 && $Passive_29_Insight != 0
+target = va(0x004741B0)
+expected = "8B 0C 85 5C 61 CA 02"
+bytes = "EB 28"
+
+[Patch]
+name = "Passive_29_Insight_OFF_1"
+if = $EnablePassiveToggles != 0 && $Passive_29_Insight == 0
+target = va(0x004741BF)
+expected = "74 19"
+nop = 2
+
+; ----------------------------------------------------------------------------
+; Dynamic Elemental Weapon Imbue Loops (Searing=9, Chilling=10, Jolting=11)
+; ----------------------------------------------------------------------------
+[Codecave]
+name = "ElemAuraPassiveControl"
+if = $EnablePassiveToggles != 0
+target = @ElemAuraLoop
+expected = "8B 0C 85 5C 61 CA 02"
+stolen = 7
+asm = {
+    mov ecx, dword ptr [esi*4 + 0x5312b4]
+    cmp ecx, 9
+    jne .c10
+    mov eax, $Passive_09_SearingBlade
+    jmp .chk
+.c10:
+    cmp ecx, 10
+    jne .c11
+    mov eax, $Passive_10_ChillingBlade
+    jmp .chk
+.c11:
+    cmp ecx, 11
+    jne .miss
+    mov eax, $Passive_11_JoltingBlade
+.chk:
+    test eax, eax
+    je .miss
+    xor eax, eax
+    jmp @ElemAuraFound
+.miss:
+    jmp @ElemAuraNotFound
+}
+
+[Codecave]
+name = "ElemDmgPassiveControl"
+if = $EnablePassiveToggles != 0
+target = @ElemDmgLoop
+expected = "8B 0C 85 5C 61 CA 02"
+stolen = 7
+asm = {
+    mov ecx, dword ptr [edx]
+    cmp ecx, 9
+    jne .c10
+    mov eax, $Passive_09_SearingBlade
+    jmp .chk
+.c10:
+    cmp ecx, 10
+    jne .c11
+    mov eax, $Passive_10_ChillingBlade
+    jmp .chk
+.c11:
+    cmp ecx, 11
+    jne .miss
+    mov eax, $Passive_11_JoltingBlade
+.chk:
+    test eax, eax
+    je .miss
+    xor eax, eax
+    jmp @ElemDmgFound
+.miss:
+    jmp @ElemDmgNotFound
+}
+
+[Codecave]
+name = "ElemProcPassiveControl"
+if = $EnablePassiveToggles != 0
+target = @ElemProcLoop
+expected = "8B 0C 85 5C 61 CA 02"
+stolen = 7
+asm = {
+    mov ecx, dword ptr [edx]
+    cmp ecx, 9
+    jne .c10
+    mov eax, $Passive_09_SearingBlade
+    jmp .chk
+.c10:
+    cmp ecx, 10
+    jne .c11
+    mov eax, $Passive_10_ChillingBlade
+    jmp .chk
+.c11:
+    cmp ecx, 11
+    jne .miss
+    mov eax, $Passive_11_JoltingBlade
+.chk:
+    test eax, eax
+    je .miss
+    xor eax, eax
+    jmp @ElemProcFound
+.miss:
+    jmp @ElemProcNotFound
+}
+
+[UI]
+tab = "Passive Skills"
+widgets = {
+    header("Passive Skill Effect Toggles")
+    checkbox("Control Passive Skills via Mod Menu", var=$EnablePassiveToggles, reload=true)
+    label("When enabled, checked passives take effect without occupying skill slots (or needing to be learned), and unchecked passives are disabled even if equipped.")
+
+    header("Parameter Bonuses (+3 Stat)")
+    checkbox("Strong Arm (+3 STR)", var=$Passive_13_StrongArm, reload=true)
+    checkbox("Clear Mind (+3 INT)", var=$Passive_14_ClearMind, reload=true)
+    checkbox("Hearty Bones (+3 CON)", var=$Passive_15_HeartyBones, reload=true)
+    checkbox("Serenity (+3 MND)", var=$Passive_16_Serenity, reload=true)
+    checkbox("Quickness (+3 REF)", var=$Passive_17_Quickness, reload=true)
+
+    header("Combat & Movement Passives")
+    checkbox("Focus (Critical Hit Damage Up)", var=$Passive_12_Focus, reload=true)
+    checkbox("Sneak Attack (Back Attack Damage Up)", var=$Passive_19_SneakAttack, reload=true)
+    checkbox("Intercept (Chance to Counter Enemy Attack)", var=$Passive_20_Intercept, reload=true)
+    checkbox("Shield Mastery (Shield Block Chance Up)", var=$Passive_21_ShieldMastery, reload=true)
+    checkbox("One-Handed (Wield 2H Weapons in 1 Hand)", var=$Passive_22_OneHanded, reload=true)
+    checkbox("Force of Will (Chance to Survive Mortal Blow)", var=$Passive_23_ForceOfWill, reload=true)
+    checkbox("Blood Fury (Attack Power Up as HP Decreases)", var=$Passive_26_BloodFury, reload=true)
+    checkbox("Veda's Gift (Movement Speed Up)", var=$Passive_27_VedasGift, reload=true)
+    checkbox("Rapidfire (Attack Speed Up)", var=$Passive_28_Rapidfire, reload=true)
+
+    header("Utility Passives")
+    checkbox("Plunder (Gold Dropped from Enemies Up)", var=$Passive_18_Plunder, reload=true)
+    checkbox("Insight (View Enemy HP & Stats)", var=$Passive_29_Insight, reload=true)
+
+    header("Elemental Weapon Imbues")
+    label("Priority if multiple are checked: Fire > Ice > Lightning")
+    checkbox("Searing Blade (Imbue Weapon with Flame)", var=$Passive_09_SearingBlade, reload=true)
+    checkbox("Chilling Blade (Imbue Weapon with Ice)", var=$Passive_10_ChillingBlade, reload=true)
+    checkbox("Jolting Blade (Imbue Weapon with Electricity)", var=$Passive_11_JoltingBlade, reload=true)
+
+    header("Stance Trade-Offs")
+    checkbox("Berserk (+Attack Power / -Defense)", var=$Passive_24_Berserk, reload=true)
+    checkbox("Providence (+Defense / -Attack Power)", var=$Passive_25_Providence, reload=true)
+}
